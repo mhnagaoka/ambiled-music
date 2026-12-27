@@ -36,7 +36,7 @@ const ATTACK = 0.6, RELEASE = 0.12;                  // same tuning knobs as sp6
 const PEAK_DECAY = 0.995, BEAT_GAP = 0.15, BEAT_REARM = 0.7;
 const FLOOR = 0, VU_CURVE = 0.8, PEAK_FALL = 6;
 const FFT_SIZE = 2048, F_LO = 50, F_HI = 16000, DB_RANGE = 35, SPEC_CURVE = 1.5;
-// on connect: ms per LED of the back-and-forth sweep. Measured: 30 is clean, but 40 and ~17 skip
+// on connect: ms per step of the fill-and-clear sweep. Measured: 30 is clean, but 40 and ~17 skip
 // LEDs in a regular pattern (likely beating against the controller's own refresh cycle)
 const CHASE_MS = 30;
 const SPEC_MIN_DB = -90;   // auto-gain stops here, so long silence doesn't light every band
@@ -145,9 +145,9 @@ function send(px) {
   }
 }
 
-async function chase() {                 // on connect: one LED runs to the end and back, then dark
-  for (const i of [...R(i => i), ...R(i => N - 2 - i).slice(0, N - 1)]) {
-    await writer.write(toStrip(R(j => j === i ? hsv(i / N) : [0, 0, 0])));
+async function chase() {                 // on connect: LEDs light up one by one, then go dark in the same order
+  for (let k = 1; k <= 2 * N; k++) {     // k <= N: first k lit; k > N: first k - N dark again
+    await writer.write(toStrip(R(j => (k <= N ? j < k : j >= k - N) ? hsv(j / N) : [0, 0, 0])));
     await new Promise(r => setTimeout(r, CHASE_MS));
   }
   await blackout();
