@@ -36,6 +36,9 @@ const ATTACK = 0.6, RELEASE = 0.12;                  // same tuning knobs as sp6
 const PEAK_DECAY = 0.995, BEAT_GAP = 0.15, BEAT_REARM = 0.7;
 const FLOOR = 0, VU_CURVE = 0.8, PEAK_FALL = 6;
 const FFT_SIZE = 2048, F_LO = 50, F_HI = 16000, DB_RANGE = 35, SPEC_CURVE = 1.5;
+// on connect: ms per LED of the back-and-forth sweep. Measured: 30 is clean, but 40 and ~17 skip
+// LEDs in a regular pattern (likely beating against the controller's own refresh cycle)
+const CHASE_MS = 30;
 const SPEC_MIN_DB = -90;   // auto-gain stops here, so long silence doesn't light every band
 
 // Runs on the audio thread, which background tabs don't throttle. Every ~1/60 s posts
@@ -128,12 +131,33 @@ let hold = 0, tick = 0, t0 = 0, analyser, fft, edges, specEnv = new Float32Array
 $("led").replaceChildren(...R(() => document.createElement("span")));
 const cells = [...$("led").children];
 
-function send(px) {
+function toStrip(px) {                  // LEDs are linear, screens aren't: darken the strip to match the preview
+  const g = +$("gamma").value;
   px.forEach((c, i) => cells[i].style.background = `rgb(${c})`);
+  return encode(px.map(c => c.map(x => Math.round(250 * (x / 250) ** g))));
+}
+
+function send(px) {
+  const frame = toStrip(px);
   if (writer && !busy) {                 // previous frame still going out: drop this one
     busy = true;
-    const g = +$("gamma").value;   // LEDs are linear, screens aren't: darken the strip to match the preview
-    writer.write(encode(px.map(c => c.map(x => Math.round(250 * (x / 250) ** g))))).catch(e => status(e.message)).finally(() => busy = false);
+    writer.write(frame).catch(e => status(e.message)).finally(() => busy = false);
+  }
+}
+
+async function chase() {                 // on connect: one LED runs to the end and back, then dark
+  for (const i of [...R(i => i), ...R(i => N - 2 - i).slice(0, N - 1)]) {
+    await writer.write(toStrip(R(j => j === i ? hsv(i / N) : [0, 0, 0])));
+    await new Promise(r => setTimeout(r, CHASE_MS));
+  }
+  await blackout();
+}
+
+async function blackout() {              // the controller sometimes drops a frame: send black 3 times
+  cells.forEach(c => c.style.background = "#000");
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, 50));
+    await writer.write(BLACK).catch(() => {});
   }
 }
 
@@ -231,11 +255,7 @@ function stopAudio() {
 async function stop() {
   stopAudio();
   if (writer) {
-    // same as the Python version: the controller sometimes drops one black frame
-    for (let i = 0; i < 3; i++) {
-      await new Promise(r => setTimeout(r, 50));
-      await writer.write(BLACK).catch(() => {});
-    }
+    await blackout();
     writer.releaseLock();
     writer = null;
   }
@@ -247,10 +267,12 @@ async function stop() {
 
 $("connect").onclick = async () => {
   if (!("serial" in navigator)) return status("Este navegador não tem Web Serial: use Chrome ou Edge.");
+  $("connect").disabled = true;
   try {
     port = (await navigator.serial.getPorts())[0] || await navigator.serial.requestPort();  // asks only once
     await port.open({ baudRate: BAUD });
     writer = port.writable.getWriter();
+    await chase();
     status("Fita conectada.");
   } catch (e) {
     status(e.message);

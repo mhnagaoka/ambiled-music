@@ -71,6 +71,7 @@ Not WebUSB: the kernel's `ch341` driver owns the device, and Chrome on Linux won
 ## Known quirks
 
 - When playback pauses, PipeWire suspends the sink and the capture stream delivers no data at all. The script treats 100 ms without data as silence, so the strip fades to dark instead of freezing on the last frame.
+- Frame drops depend on the gap between frames, and not monotonically: in a one-LED sweep timed with `tcdrain`, 30 ms was clean while 40 ms and ~17 ms skipped LEDs in a regular pattern (likely beating against the controller's own refresh cycle); 10 ms turned the strip dark. The music modes (~54 frames/s) hide this because the next frame follows right away; the page's connect sweep uses 30 ms.
 - On exit the black frame is sent three times, 50 ms apart. A single one was sometimes dropped by the controller and left the last frame lit; the root cause is unknown.
 - When testing in the background, signal the `uv` PID itself: `cd dir && cmd &` makes `$!` a subshell, and killing it leaves the script orphaned and holding the port.
 - HyperHDR and Hyperion.ng cannot drive this controller directly: their serial drivers speak Adalight, AWA and LightBerry APA102, not AmbiLED.
