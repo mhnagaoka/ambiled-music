@@ -18,6 +18,7 @@ import numpy as np
 
 PORT, N = "/dev/ttyUSB0", 30
 ORDER = "GRB"                     # strip's byte order (WS2812B); magenta showed as cyan with RGB
+GAMMA = 2.4                       # LEDs are linear, the eye isn't: 1 = off; raise if the strip looks washed out
 ap = argparse.ArgumentParser(
     description="Drive the SP616E LED strip with the PC's audio. Press M on the controller "
                 "first (AmbiBox mode). Ctrl+C, kill or closing the terminal turns the strip off.",
@@ -147,13 +148,14 @@ def pulse_look(t):
 
 
 def encode(px):
-    return b"".join(bytes(min(250, c["RGB".index(ch)]) for ch in ORDER) for c in px) + b"\xff"
+    px = [[round(250 * (min(250, x) / 250) ** GAMMA) for x in c] for c in px]
+    return b"".join(bytes(c["RGB".index(ch)] for ch in ORDER) for c in px) + b"\xff"
 
 
 assert envelope(0.5, 0.0, 0.5, 2)[0] > 0.5               # a loud hit lights up fast
 assert vu_frame(0, 0) == [(0, 0, 0)] * N                 # silence: dark
 assert vu_frame(N, N)[0] == (0, 200, 0) and vu_frame(N, N)[-1] == (250, 250, 250)
-assert encode([(250, 0, 120)]) == bytes([0, 250, 120, 0xFF])   # RGB -> GRB
+assert encode([(250, 0, 125)]) == bytes([0, 250, 47, 0xFF])    # RGB -> GRB, half brightness -> 47 (gamma)
 assert all(np.diff(band_edges()) >= 1) and band_edges()[-1] <= FFT_SIZE // 2
 assert all(len(f(0.3, 1.7)) == N for f in LOOKS)
 assert pulse_look(0)[0] is LOOKS[0] and pulse_look(args.interval)[0] is LOOKS[1]

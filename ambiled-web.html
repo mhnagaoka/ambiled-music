@@ -5,23 +5,38 @@
 <style>
   body { font: 16px system-ui; background: #111; color: #ddd; max-width: 40em; margin: 2em auto; padding: 0 1em }
   label { display: block; margin: .6em 0 }
-  #led { height: 3em; border-radius: 6px; background: #000; margin: 1em 0 }
-  #hz { width: 5em }
+  #led { display: flex; gap: 2px; margin: 1em 0 }
+  #led span { flex: 1; height: 3em; border-radius: 3px; background: #000 }
+  #hz, #interval { width: 5em }
+  [hidden] { display: none !important }
 </style>
-<h1>ambiled-music · beat</h1>
+<h1>ambiled-music</h1>
 <p>Aperte <b>M</b> no controlador (modo AmbiBox) antes de iniciar. Precisa de Chrome, Edge ou outro Chromium (Web Serial).</p>
 <button id="connect">1. Conectar fita</button> <button id="start" disabled>2. Capturar áudio</button>
 <button id="stop" disabled>Parar</button>
 <p>No passo 2, escolha a aba que está tocando (YouTube, Spotify Web…) e deixe <b>compartilhar áudio</b> marcado. Tela inteira e janela não trazem áudio no Linux/Wayland.</p>
-<label>Threshold <input id="thr" type="range" min="0.05" max="0.95" step="0.05" value="0.8"> <span id="thrv">0.8</span></label>
-<label><input id="bass" type="checkbox" checked> Troca de cor só com o grave, abaixo de
+<label>Modo <select id="mode">
+  <option value="beat">beat: uma cor, troca nas batidas</option>
+  <option value="pulse">pulse: 13 visuais que se alternam</option>
+  <option value="vu">vu: barra verde → amarelo → vermelho</option>
+  <option value="spectrum">spectrum: um LED por faixa de frequência</option>
+</select></label>
+<label data-modes="beat">Threshold <input id="thr" type="range" min="0.05" max="0.95" step="0.05" value="0.8"> <span id="thrv">0.8</span></label>
+<label data-modes="beat"><input id="bass" type="checkbox" checked> Troca de cor só com o grave, abaixo de
   <input id="hz" type="number" min="20" max="1000" value="150"> Hz</label>
+<label data-modes="pulse">Trocar de visual a cada <input id="interval" type="number" min="1" value="10"> s</label>
+<label data-modes="pulse"><input id="fixed" type="checkbox"> Cor fixa <input id="color" type="color" value="#0078ff"></label>
+<label>Gama da fita <input id="gamma" type="range" min="1" max="3" step="0.1" value="2.4"> <span id="gammav">2.4</span>
+  (1 = sem correção; aumente se a fita parecer clara demais)</label>
 <div id="led"></div>
 <p id="status"></p>
 <script>
 const N = 30, ORDER = "GRB", BAUD = 115200;          // strip: LED count and byte order (WS2812B)
 const ATTACK = 0.6, RELEASE = 0.12;                  // same tuning knobs as sp616e-music.py
 const PEAK_DECAY = 0.995, BEAT_GAP = 0.15, BEAT_REARM = 0.7;
+const FLOOR = 0, VU_CURVE = 0.8, PEAK_FALL = 6;
+const FFT_SIZE = 2048, F_LO = 50, F_HI = 16000, DB_RANGE = 35, SPEC_CURVE = 1.5;
+const SPEC_MIN_DB = -90;   // auto-gain stops here, so long silence doesn't light every band
 
 // Runs on the audio thread, which background tabs don't throttle. Every ~1/60 s posts
 // [RMS of everything, RMS of the lowpassed signal] to the page.
@@ -40,17 +55,52 @@ const WORKLET = `registerProcessor("levels", class extends AudioWorkletProcessor
   }
 });`;
 
-function envelope(level, env, peak) {   // -> [env 0..1, new peak]; auto-gained, smoothed, squared
+function envelope(level, env, peak, curve = 2) {   // -> [env 0..1, new peak]; auto-gained, smoothed
   peak = Math.max(level, peak * PEAK_DECAY, 1e-4);
-  const target = (level / peak) ** 2;
+  const target = (level / peak) ** curve;
   return [env + (target - env) * (target > env ? ATTACK : RELEASE), peak];
 }
 
-function hsv(h, v) {                     // hue 0..1, full saturation -> [r, g, b] 0..250
+function hsv(h, v = 1) {                     // hue 0..1, full saturation -> [r, g, b] 0..250
   h = (((h % 1) + 1) % 1) * 6;
   const i = Math.floor(h), f = h - i;
   return [[1, f, 0], [1 - f, 1, 0], [0, 1, f], [0, 1 - f, 1], [f, 0, 1], [1, 0, 1 - f]][i]
     .map(c => Math.round(250 * c * v));
+}
+
+const mod = (a, b) => ((a % b) + b) % b;   // Python-style %, never negative
+const R = f => Array.from({ length: N }, (_, i) => f(i));   // N pixels from f(i)
+const rnd = (i, k) => ((i * 73856093 ^ k * 19349663) >>> 0) % 1000 / 1000;  // deterministic 0..1
+const mix = (a, b, f) => a.map((x, j) => Math.round(x + (b[j] - x) * f));
+
+// pulse looks: (base hue h, time t) -> N colors at full brightness; the music scales them
+const LOOKS = [
+  (h, t) => R(() => hsv(h)),                                              // solid
+  (h, t) => R(i => hsv(h + i / N)),                                       // rainbow
+  (h, t) => R(i => hsv(h + i / N + t * 0.25)),                            // rainbow scrolling
+  (h, t) => R(i => hsv(h + 0.5 * (Math.floor(i / 3) % 2))),               // complementary blocks of 3
+  (h, t) => R(i => hsv(h + 0.33 * i / (N - 1))),                          // gradient to a neighbour hue
+  (h, t) => R(i => hsv(h + 0.5 * ((i + Math.floor(t * 8)) % 6 < 3))),     // two colors marching
+  (h, t) => R(i => hsv(h + Math.abs(i - (N - 1) / 2) / N)),               // rainbow mirrored from the center
+  (h, t) => R(i => hsv(h, Math.max(0, 1 - mod(t * N / 2 - i, N) / 8))),   // comet with an 8-LED tail
+  (h, t) => R(i => hsv(h + i / (3 * N), 0.5 + 0.5 * Math.sin(2 * Math.PI * (i / 10 - t)))),  // wave
+  (h, t) => R(i => rnd(i, Math.floor(t * 12)) < 0.12 ? hsv(h + 0.5) : hsv(h, 0.15)),        // sparkle
+  (h, t) => R(i => hsv(0.08 * rnd(i, 7), 0.4 + 0.6 * rnd(i, Math.floor(t * 15)))),          // fire (ignores h)
+  (h, t) => R(() => mix(hsv(h), hsv(h + 0.5), 0.5 + 0.5 * Math.sin(t * 2))),                // cross-fade
+  (h, t) => R(i => hsv(h + 0.5 * ((i < Math.floor(N / 2)) !== (Math.floor(t * 2) % 2 === 0)))),  // halves swapping
+];
+
+function vuFrame(lit, hold) {            // green, then yellow, then red at the top; white peak dot
+  const px = R(i => i >= lit ? [0, 0, 0] : i / (N - 1) < 0.6 ? [0, 200, 0] : i / (N - 1) < 0.85 ? [220, 160, 0] : [250, 0, 0]);
+  if (hold > 0) px[Math.min(hold, N) - 1] = [250, 250, 250];
+  return px;
+}
+
+function bandEdges(rate) {               // N+1 FFT-bin edges, log-spaced F_LO..F_HI, each >= 1 bin wide
+  const e = R(i => Math.round(F_LO * (F_HI / F_LO) ** (i / N) * FFT_SIZE / rate));
+  e.push(Math.round(F_HI * FFT_SIZE / rate));
+  for (let i = 1; i <= N; i++) e[i] = Math.max(e[i], e[i - 1] + 1);   // ponytail: low bands get 1 bin
+  return e;
 }
 
 function encode(px) {                    // AmbiLED frame: 3 bytes per LED (0..250), then 0xFF
@@ -63,6 +113,10 @@ function encode(px) {                    // AmbiLED frame: 3 bytes per LED (0..2
 
 console.assert(envelope(0.5, 0, 0.5)[0] > 0.5, "a loud hit lights up fast");
 console.assert(encode([[250, 0, 120]]).join() === "0,250,120,255", "RGB -> GRB");
+console.assert(LOOKS.every(f => f(0.3, 1.7).length === N && f(0.3, 1.7).flat().every(c => c >= 0 && c <= 250)), "looks");
+console.assert(vuFrame(0, 0).flat().every(c => c === 0), "vu: silence is dark");
+console.assert(vuFrame(N, N)[0].join() === "0,200,0" && vuFrame(N, N)[N - 1].join() === "250,250,250", "vu");
+console.assert(bandEdges(48000).every((e, i, a) => !i || e > a[i - 1]) && bandEdges(48000)[N] <= FFT_SIZE / 2, "edges");
 console.assert(hsv(0, 1).join() === "250,0,0" && hsv(0.5, 1).join() === "0,250,250", "hsv");
 
 const $ = id => document.getElementById(id);
@@ -70,9 +124,38 @@ const status = msg => $("status").textContent = msg;
 const BLACK = encode(Array(N).fill([0, 0, 0]));
 let port, writer, ctx, stream, busy = false;
 let env = 0, peak = 1e-4, benv = 0, bpeak = 1e-4, hue = 0, armed = true, lastBeat = 0;
+let hold = 0, tick = 0, t0 = 0, analyser, fft, edges, specEnv = new Float32Array(N), specPeak = -60;
+$("led").replaceChildren(...R(() => document.createElement("span")));
+const cells = [...$("led").children];
+
+function send(px) {
+  px.forEach((c, i) => cells[i].style.background = `rgb(${c})`);
+  if (writer && !busy) {                 // previous frame still going out: drop this one
+    busy = true;
+    const g = +$("gamma").value;   // LEDs are linear, screens aren't: darken the strip to match the preview
+    writer.write(encode(px.map(c => c.map(x => Math.round(250 * (x / 250) ** g))))).catch(e => status(e.message)).finally(() => busy = false);
+  }
+}
 
 function frame(level, low) {
-  [env, peak] = envelope(level, env, peak);
+  const mode = $("mode").value;
+  if (mode === "spectrum") return send(spectrum());
+  [env, peak] = envelope(level, env, peak, mode === "vu" ? VU_CURVE : 2);
+  if (mode === "pulse") {
+    const t = (performance.now() - t0) / 1000, k = Math.floor(t / Math.max(1, +$("interval").value));
+    const base = $("fixed").checked
+      ? R(() => $("color").value.match(/\w\w/g).map(x => Math.round(parseInt(x, 16) * 250 / 255)))
+      : LOOKS[k % LOOKS.length](k * 0.618, t);   // next look and a new hue every interval
+    const b = FLOOR + (1 - FLOOR) * env;
+    return send(base.map(p => p.map(c => Math.round(c * b))));
+  }
+  if (mode === "vu") {
+    const lit = Math.round(env * N);
+    tick++;
+    if (lit >= hold) { hold = lit; tick = 0; }
+    else if (tick >= PEAK_FALL) { hold--; tick = 0; }
+    return send(vuFrame(lit, hold));
+  }
   let trig = env;
   if ($("bass").checked) {               // trigger on the lows only; brightness still uses everything
     [benv, bpeak] = envelope(low, benv, bpeak);
@@ -84,12 +167,22 @@ function frame(level, low) {
   } else if (trig < thr * BEAT_REARM) {
     armed = true;                        // must drop back down before the next change
   }
-  const c = hsv(hue, env);
-  $("led").style.background = `rgb(${c})`;
-  if (writer && !busy) {                 // previous frame still going out: drop this one
-    busy = true;
-    writer.write(encode(Array(N).fill(c))).catch(e => status(e.message)).finally(() => busy = false);
-  }
+  send(R(() => hsv(hue, env)));
+}
+
+function spectrum() {
+  analyser.getFloatFrequencyData(fft);   // dB per bin; absolute level doesn't matter (auto-gain)
+  const db = R(i => {
+    let sum = 0;
+    for (let k = edges[i]; k < edges[i + 1]; k++) sum += 10 ** (fft[k] / 20);
+    return 20 * Math.log10(sum / (edges[i + 1] - edges[i]) + 1e-9);
+  });
+  specPeak = Math.max(...db, specPeak - 0.05, SPEC_MIN_DB);
+  return R(i => {
+    const target = Math.min(1, Math.max(0, (db[i] - specPeak + DB_RANGE) / DB_RANGE)) ** SPEC_CURVE;
+    specEnv[i] += (target - specEnv[i]) * (target > specEnv[i] ? ATTACK : RELEASE);
+    return hsv(0.8 * i / (N - 1), specEnv[i]);   // bass red ... treble violet
+  });
 }
 
 async function startAudio() {
@@ -113,6 +206,11 @@ async function startAudio() {
   src.connect(node, 0, 0);
   src.connect(lp).connect(node, 0, 1);
   node.connect(ctx.destination);         // keeps the node running; it only outputs silence
+  analyser = new AnalyserNode(ctx, { fftSize: FFT_SIZE, smoothingTimeConstant: 0 });
+  src.connect(analyser);
+  fft = new Float32Array(analyser.frequencyBinCount);
+  edges = bandEdges(ctx.sampleRate);
+  t0 = performance.now();
   node.port.onmessage = e => frame(...e.data);
   $("hz").oninput = () => lp.frequency.value = +$("hz").value;
   status("Rodando: " + track.label);
@@ -143,7 +241,7 @@ async function stop() {
   }
   await port?.close().catch(() => {});
   port = null;
-  $("led").style.background = "#000";
+  cells.forEach(c => c.style.background = "#000");
   buttons();
 }
 
@@ -162,6 +260,10 @@ $("connect").onclick = async () => {
 };
 $("start").onclick = () => startAudio().catch(e => status(e.message)).finally(buttons);
 $("stop").onclick = () => stop().then(() => status("Parado."));
+$("mode").onchange = () => document.querySelectorAll("[data-modes]")
+  .forEach(el => el.hidden = !el.dataset.modes.includes($("mode").value));
+$("mode").onchange();
+$("gamma").oninput = e => $("gammav").textContent = e.target.value;
 $("thr").oninput = e => $("thrv").textContent = e.target.value;
 addEventListener("pagehide", () => writer?.write(BLACK));   // best effort: the tab may die first
 </script>

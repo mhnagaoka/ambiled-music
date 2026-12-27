@@ -50,7 +50,7 @@ Modes:
 - **vu**: bar graph green → yellow → red with a falling white peak dot.
 - **spectrum**: one LED per log-spaced band from 50 Hz to 16 kHz, red (bass, LED 1) to violet (treble).
 
-Tuning knobs (attack/release, dB range, peak fall, FFT sizes, …) are constants at the top of the file. Ctrl+C, `kill` or closing the terminal turns the strip off.
+Tuning knobs (attack/release, dB range, peak fall, FFT sizes, …) are constants at the top of the file. `GAMMA` (2.4) darkens low values before sending: the LEDs are linear, so without it the strip looks washed out and slow to go dark. The web page has the same correction as a slider. Ctrl+C, `kill` or closing the terminal turns the strip off.
 
 `sp616e-ambiled-test.py` is a stdlib-only sanity check: red, green, blue for 5 s each.
 
@@ -60,9 +60,9 @@ python3 sp616e-ambiled-test.py /dev/ttyUSB0 30 115200
 
 It sends raw RGB bytes, so on a GRB strip red and green appear swapped.
 
-## Web version (beat only)
+## Web version
 
-`ambiled-web.html` runs the beat mode in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. If opening it from `file://` fails, serve it: `python3 -m http.server` and open `http://localhost:8000/ambiled-web.html`.
+`ambiled-web.html` runs all four modes in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), pick the mode, then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. If opening it from `file://` fails, serve it: `python3 -m http.server` and open `http://localhost:8000/ambiled-web.html`.
 
 Not WebUSB: the kernel's `ch341` driver owns the device, and Chrome on Linux won't detach it.
 
