@@ -1,4 +1,4 @@
-# sp616e
+# ambiled-music
 
 Drive an SP616E addressable-LED controller from Linux over USB, reacting to whatever plays on the PC's default audio output.
 
