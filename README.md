@@ -62,7 +62,9 @@ It sends raw RGB bytes, so on a GRB strip red and green appear swapped.
 
 ## Web version
 
-`ambiled-web.html` runs all four modes in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), pick the mode, then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. If opening it from `file://` fails, serve it: `python3 -m http.server` and open `http://localhost:8000/ambiled-web.html`.
+Live: **https://mhnagaoka.github.io/ambiled-music/ambiled-web.html** (GitHub Pages, updated on every push to `main`).
+
+`ambiled-web.html` runs all four modes in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), pick the mode, then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. To run a local copy, serve it (Web Serial needs a secure context, so `file://` may fail): `python3 -m http.server` and open `http://localhost:8000/ambiled-web.html`.
 
 Not WebUSB: the kernel's `ch341` driver owns the device, and Chrome on Linux won't detach it.
 
