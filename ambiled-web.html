@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>ambiled-music web</title>
+<style>
+  body { font: 16px system-ui; background: #111; color: #ddd; max-width: 40em; margin: 2em auto; padding: 0 1em }
+  label { display: block; margin: .6em 0 }
+  #led { height: 3em; border-radius: 6px; background: #000; margin: 1em 0 }
+  #hz { width: 5em }
+</style>
+<h1>ambiled-music · beat</h1>
+<p>Aperte <b>M</b> no controlador (modo AmbiBox) antes de iniciar. Precisa de Chrome, Edge ou outro Chromium (Web Serial).</p>
+<button id="connect">1. Conectar fita</button> <button id="start" disabled>2. Capturar áudio</button>
+<button id="stop" disabled>Parar</button>
+<p>No passo 2, escolha a aba que está tocando (YouTube, Spotify Web…) e deixe <b>compartilhar áudio</b> marcado. Tela inteira e janela não trazem áudio no Linux/Wayland.</p>
+<label>Threshold <input id="thr" type="range" min="0.05" max="0.95" step="0.05" value="0.8"> <span id="thrv">0.8</span></label>
+<label><input id="bass" type="checkbox" checked> Troca de cor só com o grave, abaixo de
+  <input id="hz" type="number" min="20" max="1000" value="150"> Hz</label>
+<div id="led"></div>
+<p id="status"></p>
+<script>
+const N = 30, ORDER = "GRB", BAUD = 115200;          // strip: LED count and byte order (WS2812B)
+const ATTACK = 0.6, RELEASE = 0.12;                  // same tuning knobs as sp616e-music.py
+const PEAK_DECAY = 0.995, BEAT_GAP = 0.15, BEAT_REARM = 0.7;
+
+// Runs on the audio thread, which background tabs don't throttle. Every ~1/60 s posts
+// [RMS of everything, RMS of the lowpassed signal] to the page.
+const WORKLET = `registerProcessor("levels", class extends AudioWorkletProcessor {
+  n = 0; a = 0; b = 0;
+  process([full, low]) {
+    const x = full[0], y = low[0];
+    if (!x) return true;
+    for (let i = 0; i < x.length; i++) { this.a += x[i] * x[i]; if (y) this.b += y[i] * y[i]; }
+    this.n += x.length;
+    if (this.n >= sampleRate / 60) {
+      this.port.postMessage([Math.sqrt(this.a / this.n), Math.sqrt(this.b / this.n)]);
+      this.n = this.a = this.b = 0;
+    }
+    return true;
+  }
+});`;
+
+function envelope(level, env, peak) {   // -> [env 0..1, new peak]; auto-gained, smoothed, squared
+  peak = Math.max(level, peak * PEAK_DECAY, 1e-4);
+  const target = (level / peak) ** 2;
+  return [env + (target - env) * (target > env ? ATTACK : RELEASE), peak];
+}
+
+function hsv(h, v) {                     // hue 0..1, full saturation -> [r, g, b] 0..250
+  h = (((h % 1) + 1) % 1) * 6;
+  const i = Math.floor(h), f = h - i;
+  return [[1, f, 0], [1 - f, 1, 0], [0, 1, f], [0, 1 - f, 1], [f, 0, 1], [1, 0, 1 - f]][i]
+    .map(c => Math.round(250 * c * v));
+}
+
+function encode(px) {                    // AmbiLED frame: 3 bytes per LED (0..250), then 0xFF
+  const out = new Uint8Array(px.length * 3 + 1);
+  let k = 0;
+  for (const c of px) for (const ch of ORDER) out[k++] = Math.min(250, c["RGB".indexOf(ch)]);
+  out[k] = 0xff;
+  return out;
+}
+
+console.assert(envelope(0.5, 0, 0.5)[0] > 0.5, "a loud hit lights up fast");
+console.assert(encode([[250, 0, 120]]).join() === "0,250,120,255", "RGB -> GRB");
+console.assert(hsv(0, 1).join() === "250,0,0" && hsv(0.5, 1).join() === "0,250,250", "hsv");
+
+const $ = id => document.getElementById(id);
+const status = msg => $("status").textContent = msg;
+const BLACK = encode(Array(N).fill([0, 0, 0]));
+let port, writer, ctx, stream, busy = false;
+let env = 0, peak = 1e-4, benv = 0, bpeak = 1e-4, hue = 0, armed = true, lastBeat = 0;
+
+function frame(level, low) {
+  [env, peak] = envelope(level, env, peak);
+  let trig = env;
+  if ($("bass").checked) {               // trigger on the lows only; brightness still uses everything
+    [benv, bpeak] = envelope(low, benv, bpeak);
+    trig = benv;
+  }
+  const thr = +$("thr").value, now = performance.now() / 1000;
+  if (armed && trig > thr && now - lastBeat > BEAT_GAP) {
+    hue += 0.618; armed = false; lastBeat = now;
+  } else if (trig < thr * BEAT_REARM) {
+    armed = true;                        // must drop back down before the next change
+  }
+  const c = hsv(hue, env);
+  $("led").style.background = `rgb(${c})`;
+  if (writer && !busy) {                 // previous frame still going out: drop this one
+    busy = true;
+    writer.write(encode(Array(N).fill(c))).catch(e => status(e.message)).finally(() => busy = false);
+  }
+}
+
+async function startAudio() {
+  stopAudio();
+  stream = await navigator.mediaDevices.getDisplayMedia({
+    video: { displaySurface: "browser" },  // Chrome requires video (dropped right away); open on the tab list
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    systemAudio: "include" });
+  stream.getVideoTracks().forEach(t => t.stop());
+  const track = stream.getAudioTracks()[0];
+  if (!track) { stopAudio(); throw Error("Sem áudio: marque \"compartilhar áudio\" no seletor."); }
+  track.onended = () => { stopAudio(); status("Compartilhamento encerrado."); buttons(); };
+  ctx = new AudioContext();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+  const src = ctx.createMediaStreamSource(stream);
+  // ponytail: 12 dB/octave lowpass instead of the Python version's FFT bins; chain a second
+  // BiquadFilterNode if the bass trigger reacts too much to the low mids
+  const lp = new BiquadFilterNode(ctx, { type: "lowpass", frequency: +$("hz").value, Q: Math.SQRT1_2 });
+  const node = new AudioWorkletNode(ctx, "levels",
+    { numberOfInputs: 2, channelCount: 1, channelCountMode: "explicit" });   // downmix to mono
+  src.connect(node, 0, 0);
+  src.connect(lp).connect(node, 0, 1);
+  node.connect(ctx.destination);         // keeps the node running; it only outputs silence
+  node.port.onmessage = e => frame(...e.data);
+  $("hz").oninput = () => lp.frequency.value = +$("hz").value;
+  status("Rodando: " + track.label);
+}
+
+function buttons() {
+  $("connect").disabled = !!writer;
+  $("start").disabled = !writer || !!ctx;
+  $("stop").disabled = !writer;
+}
+
+function stopAudio() {
+  stream?.getTracks().forEach(t => t.stop());
+  ctx?.close();
+  ctx = stream = null;
+}
+
+async function stop() {
+  stopAudio();
+  if (writer) {
+    // same as the Python version: the controller sometimes drops one black frame
+    for (let i = 0; i < 3; i++) {
+      await new Promise(r => setTimeout(r, 50));
+      await writer.write(BLACK).catch(() => {});
+    }
+    writer.releaseLock();
+    writer = null;
+  }
+  await port?.close().catch(() => {});
+  port = null;
+  $("led").style.background = "#000";
+  buttons();
+}
+
+$("connect").onclick = async () => {
+  if (!("serial" in navigator)) return status("Este navegador não tem Web Serial: use Chrome ou Edge.");
+  try {
+    port = (await navigator.serial.getPorts())[0] || await navigator.serial.requestPort();  // asks only once
+    await port.open({ baudRate: BAUD });
+    writer = port.writable.getWriter();
+    status("Fita conectada.");
+  } catch (e) {
+    status(e.message);
+    await stop();
+  }
+  buttons();
+};
+$("start").onclick = () => startAudio().catch(e => status(e.message)).finally(buttons);
+$("stop").onclick = () => stop().then(() => status("Parado."));
+$("thr").oninput = e => $("thrv").textContent = e.target.value;
+addEventListener("pagehide", () => writer?.write(BLACK));   // best effort: the tab may die first
+</script>

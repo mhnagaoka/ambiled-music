@@ -60,6 +60,12 @@ python3 sp616e-ambiled-test.py /dev/ttyUSB0 30 115200
 
 It sends raw RGB bytes, so on a GRB strip red and green appear swapped.
 
+## Web version (beat only)
+
+`ambiled-web.html` runs the beat mode in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. If opening it from `file://` fails, serve it: `python3 -m http.server` and open `http://localhost:8000/ambiled-web.html`.
+
+Not WebUSB: the kernel's `ch341` driver owns the device, and Chrome on Linux won't detach it.
+
 ## Known quirks
 
 - When playback pauses, PipeWire suspends the sink and the capture stream delivers no data at all. The script treats 100 ms without data as silence, so the strip fades to dark instead of freezing on the last frame.
