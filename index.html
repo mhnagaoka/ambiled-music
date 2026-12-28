@@ -31,7 +31,11 @@
 <div id="led"></div>
 <p id="status"></p>
 <script>
-const N = 30, ORDER = "GRB", BAUD = 115200;          // strip: LED count and byte order (WS2812B)
+const N = 30, ORDER = "GRB";          // strip: LED count and byte order (WS2812B)
+// 115201, not 115200: Chromium built against glibc >= 2.42 (e.g. the Flathub Flatpak) mangles the
+// standard rates and leaves the port at its old speed (https://issues.chromium.org/issues/456677057).
+// A non-standard rate takes Chromium's other code path; the CH340 rounds it to the same real speed.
+const BAUD = 115201;
 const ATTACK = 0.6, RELEASE = 0.12;                  // same tuning knobs as sp616e-music.py
 const PEAK_DECAY = 0.995, BEAT_GAP = 0.15, BEAT_REARM = 0.7;
 const FLOOR = 0, VU_CURVE = 0.8, PEAK_FALL = 6;

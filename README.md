@@ -24,6 +24,11 @@ Drive an SP616E addressable-LED controller from Linux over USB, reacting to what
    sudo usermod -aG uucp $USER
    ```
    Then **reboot**. Logging out may not be enough: with `Linger=yes`, `systemd --user` survives logout and keeps the old groups for everything it launches. For a single shell without rebooting: `sg uucp -c '<cmd>'`.
+   On Fedora atomic systems (Bazzite, Silverblue) `dialout` lives in `/usr/lib/group`, so copy it to `/etc/group` before `usermod`:
+   ```
+   grep -E '^dialout:' /etc/group || grep -E '^dialout:' /usr/lib/group | sudo tee -a /etc/group
+   sudo usermod -aG dialout $USER
+   ```
 2. [uv](https://docs.astral.sh/uv/) for `sp616e-music.py` (it pulls numpy through PEP 723 inline metadata).
 3. Audio capture: `parec` (pulseaudio-utils) if on PATH, otherwise `pw-record` (ships with PipeWire).
 
@@ -67,6 +72,8 @@ Live: **https://mhnagaoka.github.io/ambiled-music/** (GitHub Pages, updated on e
 `index.html` runs all four modes in a Chromium browser (Chrome, Edge): Web Serial for the port, Web Audio for the capture. Press **M**, open the page, click **Conectar fita** and pick the CH340 port (asked only the first time), pick the mode, then **Capturar áudio**: choose the tab that is playing and keep "share audio" ticked. Only tabs carry audio: on Wayland, screen and window capture go through xdg-desktop-portal, which gives video only. Audio comes from `getDisplayMedia`: Chromium hides PipeWire monitor sources from `getUserMedia`, so that route would need a virtual source set up by hand. To run a local copy, serve it (Web Serial needs a secure context, so `file://` may fail): `python3 -m http.server` and open `http://localhost:8000/`.
 
 Not WebUSB: the kernel's `ch341` driver owns the device, and Chrome on Linux won't detach it.
+
+The page opens the port at 115201 baud, not 115200. Chromium builds compiled against glibc 2.42 or newer, such as the Flathub Chromium Flatpak (Bazzite), put the new numeric `B115200` constant straight into the termios bit field: output speed becomes 0, input speed 50, and the port stays at whatever speed it had before, so the strip ignores everything and frames crawl out at 9600. Symptom: `stty -F /dev/ttyUSB0 -a` shows `ispeed 50 baud; ospeed 0 baud` after the page used the port. A non-standard rate takes Chromium's other code path, and the CH340 rounds it to the same real speed. Upstream bug: https://issues.chromium.org/issues/456677057 (Fedora's and Arch's own `chromium` packages carry a fix; official Google Chrome is built against an old glibc and never had the problem).
 
 ## Known quirks
 
